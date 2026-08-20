@@ -458,6 +458,7 @@ endif
 # always compiled into libnixl.
 nixl_trace_enabled = get_option('with_trace')
 nixl_trace_nvtx_enabled = false
+nixl_trace_chakra_enabled = false
 
 if nixl_trace_enabled
     # 'cuda' is only an enabled language when cuda_dep.found() (add_languages('CUDA')
@@ -499,9 +500,42 @@ if nixl_trace_enabled
         endif
     endif
 
+    # Chakra: protobuf is private to the Chakra serialization target. Require
+    # matching protoc and C++ runtime versions because generated C++ protobuf
+    # code is not ABI/source compatible across arbitrary version pairs.
+    if 'chakra' in requested_trace_backends
+        chakra_protobuf_dep = dependency('protobuf', required: false)
+        chakra_protoc = find_program('protoc', required: false)
+        if chakra_protobuf_dep.found() and chakra_protoc.found()
+            chakra_protoc_version = run_command(
+                chakra_protoc,
+                '--version',
+                check: true,
+            ).stdout().strip().split(' ')[-1]
+            if chakra_protoc_version == chakra_protobuf_dep.version()
+                nixl_trace_chakra_enabled = true
+                message('nixl::trace: Chakra serialization enabled (protobuf ' + chakra_protoc_version + ')')
+            else
+                warning(
+                    'nixl::trace: chakra requested but protoc ' + chakra_protoc_version
+                    + ' does not match libprotobuf ' + chakra_protobuf_dep.version()
+                    + '; Chakra serialization disabled'
+                )
+            endif
+        elif not chakra_protobuf_dep.found()
+            warning(
+                'nixl::trace: chakra requested but the C++ protobuf development package was not found; '
+                + 'Chakra serialization disabled'
+            )
+        else
+            warning('nixl::trace: chakra requested but protoc was not found; Chakra serialization disabled')
+        endif
+    endif
+
     summary({
-        'Tracing facade'      : nixl_trace_enabled,
-        'NVTX backend plugin' : nixl_trace_nvtx_enabled,
+        'Tracing facade'       : nixl_trace_enabled,
+        'NVTX backend plugin'  : nixl_trace_nvtx_enabled,
+        'Chakra serialization' : nixl_trace_chakra_enabled,
     }, section: 'Tracing', bool_yn: true)
 endif
 

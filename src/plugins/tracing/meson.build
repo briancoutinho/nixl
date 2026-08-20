@@ -18,3 +18,7 @@
 if nixl_trace_nvtx_enabled
     subdir('nvtx')
 endif
+
+if nixl_trace_chakra_enabled
+    subdir('chakra')
+endif

@@ -16,9 +16,11 @@ for f in $(git ls-files); do
   # Normalize path
   f=${f#./}
 
-  # Skip ignored folders anywhere in path
+  # Skip repository automation and verbatim third-party Chakra sources. The
+  # latter retain their upstream bytes and license/provenance instead of
+  # claiming NVIDIA authorship.
   case "$f" in
-    .github/*|.ci/*)
+    .github/*|.ci/*|src/plugins/tracing/chakra/third_party/*)
       continue
       ;;
   esac
