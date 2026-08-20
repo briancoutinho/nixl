@@ -83,9 +83,9 @@ private:
     nixl_xfer_telem_t telemetry;
     nixlTime::nixlDuration timer;
 
-    srd::uint64_t requestId_{0};
+    std::uint64_t requestId_{0};
     // Persists across attemptState_ resets
-    std::uint32_t nextAttemptState attemptState_;
+    std::uint32_t nextAttemptSequence_{0};
     // Reset for each post/repost
     nixl::trace::TransferAttemptState attemptState_;
 };

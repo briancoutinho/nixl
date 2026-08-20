@@ -46,6 +46,7 @@ class nixlAgentData final : public nixlMetadataContext {
         nixlMDManager md_;
         nixlLock        lock;
         std::atomic<bool> efaWarningChecked = false;
+        std::atomic<std::uint64_t> nextAttemptId_{1};
 
         // some handle that can be used to instantiate an object from the lib
         std::map<std::string, void*> backendLibs;
