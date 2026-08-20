@@ -37,7 +37,7 @@ inline constexpr char traceDirectoryVariable[] = "NIXL_CHAKRA_TRACE_DIR";
 /**
  * Synchronous proof-of-concept Chakra sink.
  *
- * Each terminal record is mapped, serialized, flushed, and returned from
+ * Each terminal record is mapped, serialized, and written from
  * recordTransferAttempt() on the caller's thread. A mutex preserves protobuf
  * stream framing when different transfer-completion threads write at once.
  */

@@ -152,14 +152,10 @@ ChakraTraceBackend::recordTransferAttempt(const TransferAttemptRecord &record) n
             return;
         }
 
-        // This is intentionally synchronous for the POC: do not return to the
-        // completion path until this record has reached the ostream. This is
-        // not an fsync and therefore does not promise durable storage.
-        output_.flush();
-        if (!output_) {
-            noteWriteFailure("record flush failed");
-            return;
-        }
+        // This is intentionally synchronous for the POC: mapping and the
+        // ostream write happen on the completion thread. Buffered data is
+        // flushed when the backend is destroyed; this is not an fsync and
+        // therefore does not promise durable storage.
         recordsWritten_.fetch_add(1, std::memory_order_relaxed);
     }
     catch (const std::exception &exception) {

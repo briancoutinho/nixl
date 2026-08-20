@@ -39,7 +39,6 @@ enum class TransferTerminalReason : std::uint8_t {
     CompletionError,
     RemoteInvalidated,
     ReleasedWhileActive,
-    Canceled,
 };
 
 /**

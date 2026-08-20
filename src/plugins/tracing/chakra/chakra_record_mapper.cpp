@@ -133,8 +133,6 @@ terminalReasonName(const TransferTerminalReason reason) noexcept {
         return "remote_invalidated";
     case TransferTerminalReason::ReleasedWhileActive:
         return "released_while_active";
-    case TransferTerminalReason::Canceled:
-        return "canceled";
     }
     return "unknown";
 }
