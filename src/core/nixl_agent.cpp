@@ -239,17 +239,12 @@ nixlAgentData::finalizeTransferAttempt(nixlXferReqH *req_hndl,
                                        nixl_status_t final_status,
                                        nixl::trace::TransferTerminalReason reason) {
     auto &attempt = req_hndl->attemptState_;
-    if (!attempt.active || attempt.terminalRecordEmitted) {
+    if (!tracer_ || !attempt.active || attempt.terminalRecordEmitted) {
         return;
     }
 
     const auto completion_time = std::chrono::steady_clock::now();
     attempt.active = false;
-
-    if (!tracer_) {
-        return;
-    }
-
     // Set the guard before invoking a backend so re-entrant or repeated
     // terminal paths cannot submit this attempt twice.
     attempt.terminalRecordEmitted = true;
@@ -934,7 +929,9 @@ nixlAgent::makeXferReq (const nixl_xfer_op_t &operation,
         return ret;
     }
 
-    handle->requestId_ = data->nextRequestId_.fetch_add(1, std::memory_order_relaxed);
+    if (data->tracer_) {
+        handle->requestId_ = data->nextRequestId_.fetch_add(1, std::memory_order_relaxed);
+    }
     req_hndl = handle.release();
     return NIXL_SUCCESS;
 }
@@ -1080,7 +1077,9 @@ nixlAgent::createXferReq(const nixl_xfer_op_t &operation,
         return ret1;
     }
 
-    handle->requestId_ = data->nextRequestId_.fetch_add(1, std::memory_order_relaxed);
+    if (data->tracer_) {
+        handle->requestId_ = data->nextRequestId_.fetch_add(1, std::memory_order_relaxed);
+    }
     req_hndl = handle.release();
     return NIXL_SUCCESS;
 }
@@ -1164,12 +1163,22 @@ nixlAgent::postXferReq(nixlXferReqH *req_hndl,
     // Check if the remote was invalidated before post/repost
     const auto sec_it = data->remoteSections_.find(req_hndl->remoteAgent);
     if (sec_it == data->remoteSections_.end()) {
+        if (req_hndl->status == NIXL_IN_PROG) {
+            data->finalizeTransferAttempt(req_hndl,
+                                          NIXL_ERR_NOT_FOUND,
+                                          nixl::trace::TransferTerminalReason::RemoteInvalidated);
+        }
         NIXL_ERROR_FUNC << "remote agent '" << req_hndl->remoteAgent
                         << "' was invalidated after transfer request creation";
         data->addErrorTelemetry(NIXL_ERR_NOT_FOUND);
         return NIXL_ERR_NOT_FOUND;
     }
     if (sec_it->second.getGeneration() != req_hndl->remoteGeneration_) {
+        if (req_hndl->status == NIXL_IN_PROG) {
+            data->finalizeTransferAttempt(req_hndl,
+                                          NIXL_ERR_NOT_FOUND,
+                                          nixl::trace::TransferTerminalReason::RemoteInvalidated);
+        }
         NIXL_ERROR_FUNC << "remote agent '" << req_hndl->remoteAgent
                         << "' was re-registered after transfer request creation; "
                            "refusing to post a stale-generation handle (created gen "
@@ -1181,12 +1190,22 @@ nixlAgent::postXferReq(nixlXferReqH *req_hndl,
 
     // We can't repost while a request is in progress
     if (req_hndl->status == NIXL_IN_PROG) {
+        if (req_hndl->attemptState_.active) {
+            ++req_hndl->attemptState_.pollCount;
+        }
         req_hndl->status = req_hndl->engine->checkXfer(
                                      req_hndl->backendHandle);
         if (req_hndl->status == NIXL_IN_PROG) {
             NIXL_ERROR_FUNC << "transfer request is still in progress and cannot be reposted";
             return NIXL_ERR_REPOST_ACTIVE;
         }
+
+        data->finalizeTransferAttempt(
+            req_hndl,
+            req_hndl->status,
+            req_hndl->status == NIXL_SUCCESS
+                ? nixl::trace::TransferTerminalReason::Success
+                : nixl::trace::TransferTerminalReason::CompletionError);
 
         if (req_hndl->status == NIXL_ERR_REMOTE_DISCONNECT) {
             read_lock.unlock();
@@ -1229,13 +1248,14 @@ nixlAgent::postXferReq(nixlXferReqH *req_hndl,
         return NIXL_ERR_BACKEND;
     }
 
-    auto &attempt = req_hndl->attemptState_;
-    attempt = nixl::trace::TransferAttemptState{};
-
-    attempt.attemptId = data->nextAttemptId_.fetch_add(1, std::memory_order_relaxed);
-    attempt.attemptSequence = req_hndl->nextAttemptSequence_++;
-    attempt.startTime = std::chrono::steady_clock::now();
-    attempt.active = true;
+    if (data->tracer_) {
+        auto &attempt = req_hndl->attemptState_;
+        attempt = nixl::trace::TransferAttemptState{};
+        attempt.attemptId = data->nextAttemptId_.fetch_add(1, std::memory_order_relaxed);
+        attempt.attemptSequence = req_hndl->nextAttemptSequence_++;
+        attempt.startTime = std::chrono::steady_clock::now();
+        attempt.active = true;
+    }
 
     // If status is not NIXL_IN_PROG we can repost,
     req_hndl->status = req_hndl->engine->postXfer(req_hndl->backendOp,
@@ -1245,18 +1265,21 @@ nixlAgent::postXferReq(nixlXferReqH *req_hndl,
                                                   req_hndl->backendHandle,
                                                   &opt_args);
 
-    const auto post_end = std::chrono::steady_clock::now();
-    attempt.postDurationUs = std::chrono::duration_cast<std::chrono::microseconds>(
-                                 post_end - attempt.startTime)
-                                 .count();
-    attempt.postStatus = req_hndl->status;
+    if (data->tracer_) {
+        auto &attempt = req_hndl->attemptState_;
+        const auto post_end = std::chrono::steady_clock::now();
+        attempt.postDurationUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                                     post_end - attempt.startTime)
+                                     .count();
+        attempt.postStatus = req_hndl->status;
 
-    if (req_hndl->status == NIXL_SUCCESS) {
-        data->finalizeTransferAttempt(
-            req_hndl, NIXL_SUCCESS, nixl::trace::TransferTerminalReason::Success);
-    } else if (req_hndl->status < 0) {
-        data->finalizeTransferAttempt(
-            req_hndl, req_hndl->status, nixl::trace::TransferTerminalReason::PostError);
+        if (req_hndl->status == NIXL_SUCCESS) {
+            data->finalizeTransferAttempt(
+                req_hndl, NIXL_SUCCESS, nixl::trace::TransferTerminalReason::Success);
+        } else if (req_hndl->status < 0) {
+            data->finalizeTransferAttempt(
+                req_hndl, req_hndl->status, nixl::trace::TransferTerminalReason::PostError);
+        }
     }
 
     if (req_hndl->status < 0) {
@@ -1297,13 +1320,29 @@ nixlAgent::getXferStatus (nixlXferReqH *req_hndl) const {
     // Same for users incorrectly recalling this method in error/done.
     if (req_hndl->status == NIXL_IN_PROG) {
         // Check if the remote was invalidated before completion
-        if (data->remoteSections_.count(req_hndl->remoteAgent) == 0) {
+        const auto remote_it = data->remoteSections_.find(req_hndl->remoteAgent);
+        if (remote_it == data->remoteSections_.end() ||
+            remote_it->second.getGeneration() != req_hndl->remoteGeneration_) {
+            data->finalizeTransferAttempt(req_hndl,
+                                          NIXL_ERR_NOT_FOUND,
+                                          nixl::trace::TransferTerminalReason::RemoteInvalidated);
             NIXL_ERROR_FUNC << "remote agent '" << req_hndl->remoteAgent
                             << "' was invalidated during transfer";
             return NIXL_ERR_NOT_FOUND;
         }
 
+        if (req_hndl->attemptState_.active) {
+            ++req_hndl->attemptState_.pollCount;
+        }
         req_hndl->status = req_hndl->engine->checkXfer(req_hndl->backendHandle);
+        if (req_hndl->status != NIXL_IN_PROG) {
+            data->finalizeTransferAttempt(
+                req_hndl,
+                req_hndl->status,
+                req_hndl->status == NIXL_SUCCESS
+                    ? nixl::trace::TransferTerminalReason::Success
+                    : nixl::trace::TransferTerminalReason::CompletionError);
+        }
         if (req_hndl->status < 0) {
             if (req_hndl->status == NIXL_ERR_REMOTE_DISCONNECT) {
                 read_lock.unlock();
@@ -1365,23 +1404,44 @@ nixlAgent::releaseXferReq(nixlXferReqH *req_hndl) const {
     NIXL_SHARED_LOCK_GUARD(data->lock);
     //attempt to cancel request
     if(req_hndl->status == NIXL_IN_PROG) {
+        const auto remote_it = data->remoteSections_.find(req_hndl->remoteAgent);
+        if (remote_it == data->remoteSections_.end() ||
+            remote_it->second.getGeneration() != req_hndl->remoteGeneration_) {
+            data->finalizeTransferAttempt(req_hndl,
+                                          NIXL_ERR_NOT_FOUND,
+                                          nixl::trace::TransferTerminalReason::RemoteInvalidated);
+        }
+
+        if (req_hndl->attemptState_.active) {
+            ++req_hndl->attemptState_.pollCount;
+        }
         req_hndl->status = req_hndl->engine->checkXfer(
                                      req_hndl->backendHandle);
 
         if(req_hndl->status == NIXL_IN_PROG) {
+            const nixl_status_t release_status =
+                req_hndl->engine->releaseReqH(req_hndl->backendHandle);
 
-            req_hndl->status = req_hndl->engine->releaseReqH(
-                                         req_hndl->backendHandle);
-
-            if (req_hndl->status < 0) {
+            if (release_status < 0) {
                 NIXL_ERROR_FUNC << "backend '" << req_hndl->engine->getType()
                                 << "' could not release transfer request and returned error status "
-                                << req_hndl->status;
+                                << release_status;
                 return NIXL_ERR_REPOST_ACTIVE; // Might need renaming
             }
             // just in case the backend doesn't set to NULL on success
             // this will prevent calling releaseReqH again in destructor
             req_hndl->backendHandle = nullptr;
+            data->finalizeTransferAttempt(
+                req_hndl,
+                NIXL_IN_PROG,
+                nixl::trace::TransferTerminalReason::ReleasedWhileActive);
+        } else {
+            data->finalizeTransferAttempt(
+                req_hndl,
+                req_hndl->status,
+                req_hndl->status == NIXL_SUCCESS
+                    ? nixl::trace::TransferTerminalReason::Success
+                    : nixl::trace::TransferTerminalReason::CompletionError);
         }
     }
     delete req_hndl;
