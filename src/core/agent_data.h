@@ -22,9 +22,12 @@
 #include "nixl_metadata_context.h"
 #include "telemetry.h"
 #include "tracing/trace.h"
+#include "tracing/transfer_attempt.h"
 #include "sync.h"
 
 #include <atomic>
+#include <chrono>
+#include <cstdint>
 #include <functional>
 #include <memory>
 
@@ -38,6 +41,8 @@ class nixlAgentData final : public nixlMetadataContext {
     private:
         const std::string name_;
         const nixlAgentConfig config_;
+        const std::uint64_t agentInstanceId_;
+        const std::chrono::steady_clock::time_point traceOrigin_;
         // Agent-owned metadata manager; always built (single metadata path).
         // It owns the pluggable backends, which own their own transport state
         // (sockets/listener for P2P, client for ETCD) and their own threads.
@@ -46,6 +51,7 @@ class nixlAgentData final : public nixlMetadataContext {
         nixlMDManager md_;
         nixlLock        lock;
         std::atomic<bool> efaWarningChecked = false;
+        std::atomic<std::uint64_t> nextRequestId_{1};
         std::atomic<std::uint64_t> nextAttemptId_{1};
 
         // some handle that can be used to instantiate an object from the lib
@@ -96,6 +102,10 @@ class nixlAgentData final : public nixlMetadataContext {
         loadRemoteSections(const std::string &remote_name, nixlSerDes &sd);
         nixl_status_t
         invalidateRemoteData(const std::string &remote_name, uint64_t generation);
+        void
+        finalizeTransferAttempt(nixlXferReqH *req_hndl,
+                                nixl_status_t final_status,
+                                nixl::trace::TransferTerminalReason reason);
         [[nodiscard]] static backend_set_t
         getBackends(const nixl_opt_args_t *opt_args,
                     const nixlMemSection &section,

@@ -45,6 +45,8 @@ const std::vector<std::vector<std::string>> illegal_plugin_combinations = {
     {"GDS", "GDS_MT"},
 };
 
+std::atomic<std::uint64_t> next_agent_instance_id{1};
+
 } // namespace
 
 void
@@ -191,6 +193,8 @@ makeMDConfig(const nixlAgentConfig &config) {
 nixlAgentData::nixlAgentData(const std::string &name, const nixlAgentConfig &config)
     : name_(name),
       config_(config),
+      agentInstanceId_(next_agent_instance_id.fetch_add(1, std::memory_order_relaxed)),
+      traceOrigin_(std::chrono::steady_clock::now()),
       // The manager is the single metadata path, built unconditionally so the
       // public methods can delegate without a fallback. It selects its backends
       // from the environment (P2P plus an optional name-addressed backend).
@@ -228,6 +232,54 @@ nixlAgentData::~nixlAgentData() {
     // Runs before any member is destroyed, so no metadata backend thread can
     // still be in the caches below.
     md_.stop();
+}
+
+void
+nixlAgentData::finalizeTransferAttempt(nixlXferReqH *req_hndl,
+                                       nixl_status_t final_status,
+                                       nixl::trace::TransferTerminalReason reason) {
+    auto &attempt = req_hndl->attemptState_;
+    if (!attempt.active || attempt.terminalRecordEmitted) {
+        return;
+    }
+
+    const auto completion_time = std::chrono::steady_clock::now();
+    attempt.active = false;
+
+    if (!tracer_) {
+        return;
+    }
+
+    // Set the guard before invoking a backend so re-entrant or repeated
+    // terminal paths cannot submit this attempt twice.
+    attempt.terminalRecordEmitted = true;
+
+    nixl::trace::TransferAttemptRecord record;
+    record.agentInstanceId = agentInstanceId_;
+    record.requestId = req_hndl->requestId_;
+    record.attemptId = attempt.attemptId;
+    record.attemptSequence = attempt.attemptSequence;
+    record.localAgent = name_;
+    record.remoteAgent = req_hndl->remoteAgent;
+    record.operation = req_hndl->backendOp;
+    record.localMemoryType = req_hndl->initiatorDescs.getType();
+    record.remoteMemoryType = req_hndl->targetDescs.getType();
+    record.backend = req_hndl->engine->getType();
+    record.totalBytes = req_hndl->telemetry.totalBytes;
+    record.descriptorCount = req_hndl->telemetry.descCount;
+    record.startTimeUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                             attempt.startTime - traceOrigin_)
+                             .count();
+    record.postDurationUs = attempt.postDurationUs;
+    record.observedCompletionDurationUs =
+        std::chrono::duration_cast<std::chrono::microseconds>(completion_time - attempt.startTime)
+            .count();
+    record.postStatus = attempt.postStatus;
+    record.finalStatus = final_status;
+    record.terminalReason = reason;
+    record.pollCount = attempt.pollCount;
+
+    tracer_->recordTransferAttempt(record);
 }
 
 /*** nixlAgent implementation ***/
@@ -882,6 +934,7 @@ nixlAgent::makeXferReq (const nixl_xfer_op_t &operation,
         return ret;
     }
 
+    handle->requestId_ = data->nextRequestId_.fetch_add(1, std::memory_order_relaxed);
     req_hndl = handle.release();
     return NIXL_SUCCESS;
 }
@@ -1027,6 +1080,7 @@ nixlAgent::createXferReq(const nixl_xfer_op_t &operation,
         return ret1;
     }
 
+    handle->requestId_ = data->nextRequestId_.fetch_add(1, std::memory_order_relaxed);
     req_hndl = handle.release();
     return NIXL_SUCCESS;
 }
@@ -1174,11 +1228,11 @@ nixlAgent::postXferReq(nixlXferReqH *req_hndl,
         data->addErrorTelemetry(NIXL_ERR_BACKEND);
         return NIXL_ERR_BACKEND;
     }
-    
-    auto &attempt = req_hndl->attemptState_;
-    attempt = nixl::trace::TransferAttemptState();
 
-    attempt.attemptId = data->nextAttemptId_.fetch_add(1);
+    auto &attempt = req_hndl->attemptState_;
+    attempt = nixl::trace::TransferAttemptState{};
+
+    attempt.attemptId = data->nextAttemptId_.fetch_add(1, std::memory_order_relaxed);
     attempt.attemptSequence = req_hndl->nextAttemptSequence_++;
     attempt.startTime = std::chrono::steady_clock::now();
     attempt.active = true;
@@ -1192,8 +1246,18 @@ nixlAgent::postXferReq(nixlXferReqH *req_hndl,
                                                   &opt_args);
 
     const auto post_end = std::chrono::steady_clock::now();
-    attempt.postDurationUs = std::chrono::duration_cast<std::chrono::microseconds>(post_end - attempt.startTime).count();
+    attempt.postDurationUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                                 post_end - attempt.startTime)
+                                 .count();
     attempt.postStatus = req_hndl->status;
+
+    if (req_hndl->status == NIXL_SUCCESS) {
+        data->finalizeTransferAttempt(
+            req_hndl, NIXL_SUCCESS, nixl::trace::TransferTerminalReason::Success);
+    } else if (req_hndl->status < 0) {
+        data->finalizeTransferAttempt(
+            req_hndl, req_hndl->status, nixl::trace::TransferTerminalReason::PostError);
+    }
 
     if (req_hndl->status < 0) {
         if (req_hndl->status == NIXL_ERR_REMOTE_DISCONNECT) {

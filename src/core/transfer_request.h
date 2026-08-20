@@ -63,6 +63,7 @@ public:
     updateRequestStats(nixlTelemetry *telemetry, nixl_telemetry_stat_status_t stat_status);
 
     friend class nixlAgent;
+    friend class nixlAgentData;
 
 private:
     nixlBackendEngine *engine = nullptr;
