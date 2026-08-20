@@ -1174,6 +1174,14 @@ nixlAgent::postXferReq(nixlXferReqH *req_hndl,
         data->addErrorTelemetry(NIXL_ERR_BACKEND);
         return NIXL_ERR_BACKEND;
     }
+    
+    auto &attempt = req_hndl->attemptState_;
+    attempt = nixl::trace::TransferAttemptState();
+
+    attempt.attemptId = data->nextAttemptId_.fetch_add(1);
+    attempt.attemptSequence = req_hndl->nextAttemptSequence_++;
+    attempt.startTime = std::chrono::steady_clock::now();
+    attempt.active = true;
 
     // If status is not NIXL_IN_PROG we can repost,
     req_hndl->status = req_hndl->engine->postXfer(req_hndl->backendOp,
@@ -1182,6 +1190,10 @@ nixlAgent::postXferReq(nixlXferReqH *req_hndl,
                                                   req_hndl->remoteAgent,
                                                   req_hndl->backendHandle,
                                                   &opt_args);
+
+    const auto post_end = std::chrono::steady_clock::now();
+    attempt.postDurationUs = std::chrono::duration_cast<std::chrono::microseconds>(post_end - attempt.startTime).count();
+    attempt.postStatus = req_hndl->status;
 
     if (req_hndl->status < 0) {
         if (req_hndl->status == NIXL_ERR_REMOTE_DISCONNECT) {
