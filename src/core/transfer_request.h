@@ -26,6 +26,7 @@
 #include "backend_engine.h"
 #include "telemetry.h"
 #include "common/nixl_duration.h"
+#include "tracing/transfer_attempt.h"
 
 enum nixl_telemetry_stat_status_t {
     NIXL_TELEMETRY_POST = 0,
@@ -81,6 +82,12 @@ private:
 
     nixl_xfer_telem_t telemetry;
     nixlTime::nixlDuration timer;
+
+    srd::uint64_t requestId_{0};
+    // Persists across attemptState_ resets
+    std::uint32_t nextAttemptState attemptState_;
+    // Reset for each post/repost
+    nixl::trace::TransferAttemptState attemptState_;
 };
 
 struct nixlDlistH {
