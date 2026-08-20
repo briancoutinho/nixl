@@ -43,8 +43,9 @@ chakra_serialization_lib = static_library(
     [
         chakra_generated_proto,
         'chakra_protobuf_stream.cpp',
+        'chakra_record_mapper.cpp',
     ],
-    include_directories: chakra_serialization_inc,
+    include_directories: [chakra_serialization_inc, nixl_inc_dirs],
     dependencies: chakra_protobuf_dep,
     pic: true,
     install: false,
@@ -52,8 +53,32 @@ chakra_serialization_lib = static_library(
 
 chakra_serialization_dep = declare_dependency(
     link_with: chakra_serialization_lib,
-    include_directories: chakra_serialization_inc,
+    include_directories: [chakra_serialization_inc, nixl_inc_dirs],
     dependencies: chakra_protobuf_dep,
 )
 
-message('Building Chakra protobuf serialization support')
+chakra_backend_lib = shared_library(
+    'libtrace_backend_chakra',
+    [
+        'chakra_plugin.cpp',
+        'chakra_backend.cpp',
+    ],
+    include_directories: [chakra_serialization_inc, nixl_inc_dirs, utils_inc_dirs],
+    dependencies: [
+        chakra_serialization_dep,
+        nixl_common_dep,
+        absl_log_dep,
+        thread_dep,
+    ],
+    install: true,
+    install_dir: plugin_install_dir,
+    name_prefix: '',
+)
+
+chakra_backend_dep = declare_dependency(
+    link_with: chakra_backend_lib,
+    include_directories: [chakra_serialization_inc, nixl_inc_dirs, utils_inc_dirs],
+    dependencies: [chakra_serialization_dep, nixl_common_dep],
+)
+
+message('Building Chakra trace backend plugin')
