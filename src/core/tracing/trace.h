@@ -36,6 +36,8 @@
 
 namespace nixl::trace {
 
+struct TransferAttemptRecord;
+
 /**
  * @brief Operation kind. Aligns 1:1 with the Chakra NodeType vocabulary and is
  *        used as a color/label hint by NVTX.
@@ -93,6 +95,10 @@ public:
 
     virtual void
     mark(std::string_view name, Kind kind) = 0;
+
+    /** @brief Consume one immutable terminal transfer-attempt record. */
+    virtual void
+    recordTransferAttempt(const TransferAttemptRecord &) {}
 
     virtual void
     pushCorrelationId(std::uint64_t id) = 0;
@@ -175,6 +181,10 @@ public:
 
     void
     mark(std::string_view name, Kind kind = Kind::Metadata);
+
+    /** @brief Fan one terminal transfer-attempt record out to every backend. */
+    void
+    recordTransferAttempt(const TransferAttemptRecord &record);
 
     void
     pushCorrelationId(std::uint64_t id);

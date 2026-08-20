@@ -103,6 +103,13 @@ Tracer::mark(std::string_view name, Kind kind) {
 }
 
 void
+Tracer::recordTransferAttempt(const TransferAttemptRecord &record) {
+    for (auto &backend : backends_) {
+        backend->recordTransferAttempt(record);
+    }
+}
+
+void
 Tracer::pushCorrelationId(std::uint64_t id) {
     for (auto &backend : backends_) {
         backend->pushCorrelationId(id);
